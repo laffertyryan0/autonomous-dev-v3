@@ -5,9 +5,10 @@ on:
     - cron: '7 * * * *'
   workflow_dispatch:
 
-# Change this one line to select another free OpenRouter model.
+# Edit these defaults directly in the workflow.
 env:
   AI_MODEL: openrouter/openrouter/free
+  AUTO_APPROVE_AND_MERGE: 'true'
 
 permissions:
   contents: write
@@ -26,6 +27,10 @@ jobs:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      pr_number: ${{ steps.cpr.outputs.pull-request-number }}
+      pr_head: ${{ steps.cpr.outputs.pull-request-head-sha }}
+      auto_merge: ${{ steps.verify.outputs.auto_merge }}
 
     steps:
       - uses: actions/checkout@v6
@@ -118,7 +123,12 @@ jobs:
           }
           check_controls
           [[ -n "$(git status --porcelain)" ]] || { echo "Agent made no changes."; exit 1; }
+          # Compare the proposed tree before and after tests so verification
+          # cannot accidentally merge test-generated source modifications.
+          git add -A
+          tested_tree=$(git write-tree)
           # Detect common test suites. Never ask the user to configure a command.
+          tests_passed=false
           verification="No recognized test suite; automatic tests not run. Manual verification required."
           if [[ -f package.json ]] && node -e 'const p = require("./package.json"); process.exit(p.scripts && p.scripts.test ? 0 : 1)'; then
             if [[ -f package-lock.json ]] || [[ -f npm-shrinkwrap.json ]]; then
@@ -127,21 +137,32 @@ jobs:
               npm install --no-package-lock
             fi
             npm test
+            tests_passed=true
             verification="Detected npm test script passed."
           elif [[ -n "$(find . -type f \( -name 'test_*.py' -o -name '*_test.py' \) -not -path './.git/*' -not -path './.venv/*' -not -path './node_modules/*' -print -quit)" ]]; then
             if [[ -f requirements.txt ]]; then python -m pip install -r requirements.txt; fi
             python -m pip install pytest
             python -m pytest
+            tests_passed=true
             verification="Detected Python pytest suite passed."
           fi
           echo "$verification"
           echo "verification=$verification" >> "$GITHUB_OUTPUT"
           check_controls
+          git add -A
+          [[ "$(git write-tree)" == "$tested_tree" ]] || { echo "Tests modified the proposed code; refusing automatic PR."; exit 1; }
           [[ -n "$(git status --porcelain)" ]]
           git diff HEAD --check
           sed -i '0,/^- \[ \] [^[:space:]]/s/^- \[ \] \([^[:space:]]\)/- [x] \1/' TASKS.md
 
-      - name: Open pull request for review
+          auto_merge=false
+          if [[ "$tests_passed" == true && "$AUTO_APPROVE_AND_MERGE" == true ]]; then
+            auto_merge=true
+          fi
+          echo "auto_merge=$auto_merge" >> "$GITHUB_OUTPUT"
+
+      - name: Open pull request
+        id: cpr
         if: steps.work.outputs.ready == 'true'
         uses: peter-evans/create-pull-request@v8
         with:
@@ -152,4 +173,51 @@ jobs:
           body: |
             Aider proposed a change for the first unchecked task.
             Verification: ${{ steps.verify.outputs.verification }}
-            Review the diff, tests and task completion before merging.
+            Automatic approval and merge are attempted only when a detected test suite passes
+            and the workflow toggle is enabled. Otherwise, review manually.
+
+  approve-and-merge:
+    needs: build
+    if: needs.build.outputs.auto_merge == 'true' && needs.build.outputs.pr_number != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PR_NUMBER: ${{ needs.build.outputs.pr_number }}
+      PR_HEAD: ${{ needs.build.outputs.pr_head }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+    # A separate clean runner never checks out or executes the proposed code.
+    steps:
+      - name: Confirm the exact validated pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ && "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" |
+            jq -e --arg head "$PR_HEAD" --arg base "$DEFAULT_BRANCH" --arg repo "$GITHUB_REPOSITORY" '
+              .state == "open" and .draft == false and
+              .user.login == "github-actions[bot]" and
+              .head.ref == "ai-builder" and .head.sha == $head and
+              .head.repo.full_name == $repo and .base.ref == $base
+            ' > /dev/null
+
+      - name: Record automated approval
+        env:
+          GH_TOKEN: ${{ secrets.PR_REVIEW_TOKEN }}
+        run: |
+          : "${GH_TOKEN:?Missing PR_REVIEW_TOKEN; PR remains open for manual review.}"
+          review_state=$(gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
+            -f event=APPROVE -f commit_id="$PR_HEAD" \
+            -f body="Automated approval: detected test suite passed. No human code review was performed." \
+            --jq '.state')
+          [[ "$review_state" == APPROVED ]]
+
+      - name: Merge the reviewed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Never bypass repository requirements, and refuse a changed PR head.
+          merged=$(gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/merge" \
+            -f sha="$PR_HEAD" -f merge_method=squash --jq '.merged')
+          [[ "$merged" == true ]]
+
