@@ -106,7 +106,7 @@ jobs:
               --read TASKS.md \
               --message "Implement exactly this task: $task
           Inspect relevant files, follow project conventions, and add appropriate tests.
-          Make minimal changes. Do not edit TASKS.md, workflow files, or agent configuration.
+          Make minimal changes. Edit TASKS.md, workflow files, or agent configuration only if necessary to fulfill a task objective.
           If the task cannot be completed, make no changes. The workflow will run tests separately." \
               > "$RUNNER_TEMP/builder-aider.log" 2>&1; then
             echo "Aider failed. Check model availability, privacy controls, key, and quota."
