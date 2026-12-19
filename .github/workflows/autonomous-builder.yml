@@ -1,0 +1,152 @@
+name: Autonomous Builder
+
+on:
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: autonomous-builder
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Check backlog and open pull request
+        id: work
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+          TEST_COMMAND: ${{ vars.BUILDER_TEST_COMMAND }}
+        run: |
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          if [[ ! -f TASKS.md ]] || ! grep -q '^- \[ \] [^[:space:]]' TASKS.md; then
+            echo "No pending tasks."
+            exit 0
+          fi
+
+          open_prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --head ai-builder --state open --json number --jq length)
+          if [[ "$open_prs" != 0 ]]; then
+            echo "Review the previous builder PR first."
+            exit 0
+          fi
+
+          case "$AI_MODEL" in
+            openrouter/*:free|openrouter/openrouter/free|groq/openai/gpt-oss-120b|groq/openai/gpt-oss-20b|groq/qwen/qwen3.8-27b) ;;
+            *) echo "Set AI_MODEL to an approved free model (see setup guide)."; exit 1 ;;
+          esac
+          [[ -n "$TEST_COMMAND" ]] || { echo "Set BUILDER_TEST_COMMAND."; exit 1; }
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v6
+        if: steps.work.outputs.ready == 'true'
+        with:
+          python-version: '3.11'
+
+      - name: Install Aider
+        if: steps.work.outputs.ready == 'true'
+        run: python -m pip install aider-chat
+
+      - name: Implement one task
+        if: steps.work.outputs.ready == 'true'
+        env:
+          AI_MODEL: ${{ vars.AI_MODEL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          task=$(grep -m1 '^- \[ \] [^[:space:]]' TASKS.md)
+          git rev-parse HEAD > "$RUNNER_TEMP/builder-base"
+
+          # Keep Aider's transient files outside the proposed change.
+          printf '\n.aider.tags.cache.v*/\n.aider.chat.history.md\n.aider.input.history\n' >> .git/info/exclude
+          touch "$RUNNER_TEMP/builder.env"
+          echo '{}' > "$RUNNER_TEMP/builder-config.yml"
+          settings=()
+          case "$AI_MODEL" in
+            openrouter/*)
+              : "${OPENROUTER_API_KEY:?Missing OPENROUTER_API_KEY}"
+              unset GROQ_API_KEY
+              # Explicitly request private endpoints; do not relax the policy on failure.
+              cat > "$RUNNER_TEMP/builder-models.yml" <<EOF
+          - name: "$AI_MODEL"
+            extra_params:
+              extra_body:
+                provider:
+                  data_collection: deny
+                  zdr: true
+                  allow_fallbacks: false
+          EOF
+              settings=(--model-settings-file "$RUNNER_TEMP/builder-models.yml")
+              ;;
+            groq/*)
+              : "${GROQ_API_KEY:?Missing GROQ_API_KEY}"
+              unset OPENROUTER_API_KEY
+              ;;
+          esac
+
+          if ! aider --model "$AI_MODEL" --weak-model "$AI_MODEL" \
+              --config "$RUNNER_TEMP/builder-config.yml" \
+              --env-file "$RUNNER_TEMP/builder.env" \
+              "${settings[@]}" \
+              --yes --no-auto-commits --no-dirty-commits \
+              --no-auto-test --no-auto-lint --no-suggest-shell-commands \
+              --analytics-disable --no-detect-urls --no-gitignore \
+              --map-tokens 1024 --map-multiplier-no-files 1 \
+              --chat-history-file "$RUNNER_TEMP/builder-chat.md" \
+              --input-history-file "$RUNNER_TEMP/builder-input" \
+              --read TASKS.md \
+              --message "Implement exactly this task: $task
+          Inspect relevant files, follow project conventions, and add appropriate tests.
+          Make minimal changes. Do not edit TASKS.md, workflow files, or agent configuration.
+          If the task cannot be completed, make no changes. The workflow will run tests separately." \
+              > "$RUNNER_TEMP/builder-aider.log" 2>&1; then
+            echo "Aider failed. Check model availability, privacy controls, key, and quota."
+            exit 1
+          fi
+
+      - name: Verify changes
+        if: steps.work.outputs.ready == 'true'
+        env:
+          TEST_COMMAND: ${{ vars.BUILDER_TEST_COMMAND }}
+        run: |
+          check_controls() {
+            [[ "$(git rev-parse HEAD)" == "$(cat "$RUNNER_TEMP/builder-base")" ]] || return 1
+            [[ -z "$(git status --porcelain -- TASKS.md .github .aiderignore .aider.conf.yml .aider.model.settings.yml .aider.model.metadata.json)" ]]
+          }
+          check_controls
+          [[ -n "$(git status --porcelain)" ]] || { echo "Agent made no changes."; exit 1; }
+          bash -e -o pipefail -c "$TEST_COMMAND"
+          check_controls
+          [[ -n "$(git status --porcelain)" ]]
+          git diff HEAD --check
+          sed -i '0,/^- \[ \] [^[:space:]]/s/^- \[ \] \([^[:space:]]\)/- [x] \1/' TASKS.md
+
+      - name: Open pull request for review
+        if: steps.work.outputs.ready == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          branch: ai-builder
+          delete-branch: true
+          commit-message: "feat: implement next backlog task"
+          title: "AI Builder: Next backlog task"
+          body: |
+            Aider proposed a change for the first unchecked task.
+            The configured verification command passed.
+            Review the diff, tests and task completion before merging.

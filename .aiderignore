@@ -1,0 +1,18 @@
+# Exclude sensitive data and automation controls from Aider's repository context.
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials/
+private/
+*.sqlite
+*.sqlite3
+*.db
+*.log
+.github/
+.aider.conf.yml
+.aider.model.settings.yml
+.aider.model.metadata.json
