@@ -108,7 +108,7 @@ jobs:
           Inspect relevant files, follow project conventions, and add appropriate tests.
           Make minimal changes. Edit TASKS.md, workflow files, or agent configuration only if necessary to fulfill a task objective.
           If the task cannot be completed, make no changes. The workflow will run tests separately." \
-              > "$RUNNER_TEMP/builder-aider.log" 2>&1; then
+              2>&1; then
             echo "Aider failed. Check model availability, privacy controls, key, and quota."
             exit 1
           fi
