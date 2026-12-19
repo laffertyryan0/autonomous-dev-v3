@@ -2,7 +2,7 @@
 
 ## Goal
 
-Describe what this repository should accomplish here.
+Increase the autonomy of this repository. At the same time, build a small interesting game entirely in html. Keep adding improvements to the game. 
 
 ## Working rules
 
@@ -12,9 +12,6 @@ Describe what this repository should accomplish here.
 
 ## Tasks
 
-Add one actionable task per line using the format below. Tasks are processed in order.
-
-Example format (remove indentation for a real task):
-
-    - [ ] Add a real, narrowly scoped task here
-    - [ ] Add the following task here
+    - [ ] Add a few tasks to TASKS.md relevant to the stated goal
+    - [ ] Decide on the game to build
+    - [ ] Build the game
