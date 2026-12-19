@@ -90,7 +90,7 @@ jobs:
                 provider:
                   data_collection: deny
                   zdr: true
-                  allow_fallbacks: false
+                  allow_fallbacks: true
           EOF
 
           if ! aider --model "$AI_MODEL" --weak-model "$AI_MODEL" \
