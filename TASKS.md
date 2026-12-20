@@ -13,7 +13,7 @@ and continuously improving an interesting HTML game.
 
 ## Tasks
 
-- [ ] Decide on the game to build
+- [x] Decide on the game to build
 - [ ] Build the game
 - [ ] Add scoring and progression
 - [ ] Improve the visual design
