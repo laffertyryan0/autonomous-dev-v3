@@ -7,7 +7,7 @@ on:
 
 env:
   AI_MODEL: openrouter/z-ai/glm-5.3:free
-  AUTO_APPROVE_AND_MERGE: 'true'
+  AUTO_MERGE: 'true'
 
 permissions:
   contents: write
@@ -37,11 +37,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          echo "auto_merge=$AUTO_APPROVE_AND_MERGE" >> "$GITHUB_OUTPUT"
+          echo "auto_merge=$AUTO_MERGE" >> "$GITHUB_OUTPUT"
 
           # Finish any outstanding bot PR automatically, including the old ai-builder branch.
           # No human review wait, no task queue prerequisite.
-          if [[ "$AUTO_APPROVE_AND_MERGE" == true ]]; then
+          if [[ "$AUTO_MERGE" == true ]]; then
             gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" |
               jq -rs --arg repo "$GITHUB_REPOSITORY" --arg base "$DEFAULT_BRANCH" '
                 flatten
@@ -160,10 +160,10 @@ jobs:
           body: |
             Autonomous repository improvement.
             Verification: ${{ steps.verify.outputs.result || 'Advisory verification unavailable; no tests asserted.' }}
-            Test results are advisory. Automatic approval and merge are enabled by default.
-            No human or independent code review is implied.
+            Test results are advisory. Automatic merging is enabled by default.
+            No human or independent code review was performed.
 
-  approve-and-merge:
+  merge:
     needs: build
     if: needs.build.outputs.auto_merge == 'true' && needs.build.outputs.pr_number != ''
     runs-on: ubuntu-latest
@@ -185,21 +185,6 @@ jobs:
               and .head.sha == $head
               and (.head.ref == "ai-builder" or (.head.ref | startswith("ai-builder-")))
             ' > /dev/null
-
-      - name: Automatically approve
-        env:
-          GH_TOKEN: ${{ secrets.PR_REVIEW_TOKEN }}
-        run: |
-          if [[ -n "$GH_TOKEN" ]]; then
-            if ! gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
-              -f event=APPROVE -f commit_id="$PR_HEAD" \
-              -f body="Automated approval under the repository owner's autonomous-builder policy. No human review or passing tests are asserted." \
-              --jq '.state'; then
-              echo "::warning::Automatic approval failed. Attempting merge subject to repository rules."
-            fi
-          else
-            echo "::warning::No PR_REVIEW_TOKEN. Attempting merge subject to repository rules."
-          fi
 
       - name: Automatically merge
         env:
