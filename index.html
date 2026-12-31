@@ -28,6 +28,18 @@
       letter-spacing: 6px;
       color: #00f6ff;
       text-shadow: 0 0 14px #00f6ff;
+      animation: title-glow 2.6s ease-in-out infinite;
+    }
+    @keyframes title-glow {
+      0%,
+      100% {
+        text-shadow: 0 0 14px #00f6ff;
+      }
+      50% {
+        text-shadow:
+          0 0 22px #00f6ff,
+          0 0 42px rgba(0, 246, 255, 0.55);
+      }
     }
     canvas {
       max-width: 96vw;
