@@ -1,14 +1,16 @@
 /*
- * Neon Breakout: game loop, input handling, and rendering.
+ * Neon Breakout: game loop, input handling, rendering, and sound.
  *
  * Load js/logic.js first; it defines window.NeonBreakout and contains all of
- * the game rules. This file drives the logic, draws the result, and handles
- * input plus the persisted high score.
+ * the game rules. This file drives the logic, draws the result, handles
+ * input, plays sound effects, and manages the persisted high score.
  *
- * All visual effects (starfield, screen shake, ball trail, glow pulses, brick
- * spawn/destroy animations, particles) are presentation-only and are driven
- * from the event queue that js/logic.js produces, so the game rules stay pure
- * and headless-testable. The CRT scanline overlay is plain CSS in index.html.
+ * All sounds are synthesized with the Web Audio API, so the game ships no
+ * audio files. Like the visual effects (starfield, screen shake, ball trail,
+ * glow pulses, brick spawn/destroy animations, particles), they are
+ * presentation-only and are driven from the event queue that js/logic.js
+ * produces, so the game rules stay pure and headless-testable. The CRT
+ * scanline overlay is plain CSS in index.html.
  */
 (function () {
   'use strict';
@@ -86,11 +88,213 @@
     }
   }
 
+  // --- Sound -------------------------------------------------------------------
+
+  /*
+   * Every sound is synthesized with the Web Audio API (oscillators, noise
+   * bursts, envelopes), so the game ships no audio files. Browsers block
+   * audio until a user gesture, so the AudioContext is created and resumed
+   * lazily from input handlers. Like all other effects, sounds are
+   * presentation-only and are driven from the logic event queue; the tested
+   * rules in js/logic.js are untouched.
+   */
+
+  const SOUND_ENABLED_KEY = 'neon-breakout-sound-enabled';
+
+  const soundToggle = document.getElementById('sound-toggle');
+  let audioContext = null;
+  let soundEnabled = loadSoundEnabled();
+  let ballTouchingWall = false; // for inferring wall bounces, see below
+
+  function loadSoundEnabled() {
+    try {
+      const stored = window.localStorage.getItem(SOUND_ENABLED_KEY);
+      return stored === null ? true : stored !== 'false';
+    } catch (err) {
+      return true; // storage can be unavailable, e.g. private browsing mode
+    }
+  }
+
+  function saveSoundEnabled(enabled) {
+    try {
+      window.localStorage.setItem(SOUND_ENABLED_KEY, String(enabled));
+    } catch (err) {
+      // Ignore write failures; the preference just will not persist.
+    }
+  }
+
+  // Create/resume the AudioContext; safe to call from any input handler.
+  function ensureAudio() {
+    if (!soundEnabled) {
+      return null;
+    }
+    if (!audioContext) {
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContext) {
+        return null; // no Web Audio support; the game simply stays silent
+      }
+      audioContext = new AudioContext();
+    }
+    if (audioContext.state === 'suspended') {
+      audioContext.resume();
+    }
+    return audioContext;
+  }
+
+  // A synthesized tone: an oscillator with an optional pitch glide and an
+  // exponential decay envelope. All options are optional except from and
+  // duration; delay schedules the tone slightly in the future.
+  function playTone(options) {
+    const audio = ensureAudio();
+    if (!audio) {
+      return;
+    }
+    const start = audio.currentTime + (options.delay || 0);
+    const duration = options.duration;
+    const oscillator = audio.createOscillator();
+    const gain = audio.createGain();
+    oscillator.type = options.type || 'square';
+    oscillator.frequency.setValueAtTime(options.from, start);
+    if (options.to !== undefined) {
+      oscillator.frequency.exponentialRampToValueAtTime(Math.max(1, options.to), start + duration);
+    }
+    const peak = options.volume !== undefined ? options.volume : 0.12;
+    gain.gain.setValueAtTime(peak, start);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    oscillator.connect(gain);
+    gain.connect(audio.destination);
+    oscillator.start(start);
+    oscillator.stop(start + duration);
+  }
+
+  // A short burst of low-pass filtered white noise, for thuds and impacts.
+  function playNoise(options) {
+    const audio = ensureAudio();
+    if (!audio) {
+      return;
+    }
+    const start = audio.currentTime + (options.delay || 0);
+    const duration = options.duration;
+    const sampleCount = Math.max(1, Math.floor(audio.sampleRate * duration));
+    const buffer = audio.createBuffer(1, sampleCount, audio.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    const filter = audio.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = options.cutoff !== undefined ? options.cutoff : 1200;
+    const gain = audio.createGain();
+    const peak = options.volume !== undefined ? options.volume : 0.15;
+    gain.gain.setValueAtTime(peak, start);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(audio.destination);
+    source.start(start);
+    source.stop(start + duration);
+  }
+
+  const sounds = {
+    launch: function () {
+      playTone({ type: 'square', from: 200, to: 520, duration: 0.12, volume: 0.1 });
+    },
+    paddleHit: function () {
+      playTone({ type: 'triangle', from: 220, to: 150, duration: 0.06, volume: 0.14 });
+    },
+    wallBounce: function () {
+      playTone({ type: 'triangle', from: 340, to: 290, duration: 0.045, volume: 0.07 });
+    },
+    brickDamaged: function () {
+      playNoise({ duration: 0.07, cutoff: 900, volume: 0.16 });
+      playTone({ type: 'square', from: 150, to: 100, duration: 0.07, volume: 0.08 });
+    },
+    brickDestroyed: function (combo) {
+      // The blip climbs a semitone per combo brick, capped at one octave.
+      const semitones = Math.min(combo - 1, 12);
+      const base = 420 * Math.pow(2, semitones / 12);
+      playTone({ type: 'square', from: base, to: base * 1.5, duration: 0.09, volume: 0.11 });
+      playNoise({ duration: 0.1, cutoff: 2600, volume: 0.1 });
+    },
+    lifeLost: function () {
+      playTone({ type: 'sawtooth', from: 300, to: 70, duration: 0.45, volume: 0.14 });
+    },
+    gameOver: function () {
+      playTone({ type: 'sawtooth', from: 260, to: 55, duration: 0.9, volume: 0.16 });
+    },
+    levelStart: function (level) {
+      // A quick ascending arpeggio; each level starts a semitone higher.
+      const notes = [0, 4, 7, 12];
+      const offset = Math.min(level - 1, 12);
+      for (let i = 0; i < notes.length; i++) {
+        playTone({
+          type: 'square',
+          from: 330 * Math.pow(2, (notes[i] + offset) / 12),
+          duration: 0.12,
+          volume: 0.09,
+          delay: i * 0.09,
+        });
+      }
+    },
+  };
+
+  function updateSoundToggle() {
+    if (!soundToggle) {
+      return;
+    }
+    soundToggle.textContent = soundEnabled ? 'SOUND ON' : 'SOUND OFF';
+    soundToggle.setAttribute('aria-pressed', String(soundEnabled));
+  }
+
+  function toggleSound() {
+    soundEnabled = !soundEnabled;
+    saveSoundEnabled(soundEnabled);
+    if (soundEnabled) {
+      ensureAudio(); // the toggle is a user gesture, so audio may start now
+      playTone({ type: 'triangle', from: 440, to: 660, duration: 0.08, volume: 0.1 });
+    } else if (audioContext && audioContext.state === 'running') {
+      audioContext.suspend();
+    }
+    updateSoundToggle();
+  }
+
+  if (soundToggle) {
+    soundToggle.addEventListener('click', function () {
+      toggleSound();
+      soundToggle.blur(); // so Space keeps launching the ball, not the button
+    });
+  }
+  updateSoundToggle();
+
+  // The logic does not emit wall-bounce events, so the sound is inferred here
+  // instead: on the frame a wall bounce happens the ball is clamped flush to
+  // the wall, and it leaves the wall again on the following frames.
+  function updateWallBounceSound() {
+    if (state.phase !== 'playing') {
+      ballTouchingWall = false;
+      return;
+    }
+    const ball = state.ball;
+    const touching =
+      ball.x - ball.radius <= 0.5 ||
+      ball.x + ball.radius >= logic.CANVAS_WIDTH - 0.5 ||
+      ball.y - ball.radius <= 0.5;
+    if (touching && !ballTouchingWall) {
+      sounds.wallBounce();
+    }
+    ballTouchingWall = touching;
+  }
+
   // --- Input -------------------------------------------------------------------
 
   function primaryAction() {
+    ensureAudio(); // input handlers count as user gestures, so audio may start
     if (state.phase === 'ready') {
-      logic.launchBall(state);
+      if (logic.launchBall(state)) {
+        sounds.launch();
+      }
     } else if (state.phase === 'game-over') {
       newGame();
     }
@@ -137,6 +341,12 @@
           primaryAction();
         }
         break;
+      case 'KeyM':
+        event.preventDefault();
+        if (!event.repeat) {
+          toggleSound();
+        }
+        break;
       default:
         break;
     }
@@ -160,6 +370,7 @@
     dyingBricks.length = 0;
     message = null;
     newHighScore = false;
+    sounds.levelStart(1);
   }
 
   function showMessage(text, durationMs) {
@@ -176,6 +387,7 @@
           if (fx) {
             fx.flashUntil = now + BRICK_FLASH_MS;
           }
+          sounds.brickDamaged();
           spawnParticles(
             event.brick.x + event.brick.width / 2,
             event.brick.y + event.brick.height / 2,
@@ -197,6 +409,7 @@
             color: color,
             startedAt: now,
           });
+          sounds.brickDestroyed(event.combo);
           spawnParticles(
             brick.x + brick.width / 2,
             brick.y + brick.height / 2,
@@ -219,6 +432,7 @@
           celebrate();
           showMessage('LEVEL ' + event.nextLevel, 1500);
           triggerShake(5, 0.3);
+          sounds.levelStart(event.nextLevel);
           break;
         case 'life-lost':
           // Sparks erupt where the ball fell off the bottom.
@@ -230,6 +444,7 @@
             { kinds: ['spark', 'circle'], angle: -Math.PI / 2, spread: Math.PI, speedMin: 80, speedMax: 260, gravity: 300, lifeMin: 0.3, lifeMax: 0.6 }
           );
           triggerShake(9, 0.35);
+          sounds.lifeLost();
           break;
         case 'game-over':
           spawnParticles(
@@ -240,6 +455,7 @@
             { kinds: ['spark', 'circle'], angle: -Math.PI / 2, spread: Math.PI * 1.2, speedMin: 60, speedMax: 300, gravity: 260, lifeMin: 0.4, lifeMax: 0.9 }
           );
           triggerShake(12, 0.5);
+          sounds.gameOver();
           if (state.score > highScore) {
             highScore = state.score;
             newHighScore = true;
@@ -254,6 +470,7 @@
             6,
             { kinds: ['spark'], angle: -Math.PI / 2, spread: Math.PI * 0.8, speedMin: 60, speedMax: 180, gravity: 60, lifeMin: 0.15, lifeMax: 0.35 }
           );
+          sounds.paddleHit();
           break;
         default:
           break;
@@ -450,6 +667,7 @@
       }
     }
     handleEvents(logic.step(state, dt));
+    updateWallBounceSound();
     updateParticles(dt);
     updateStars(dt);
     updateShake(dt);
