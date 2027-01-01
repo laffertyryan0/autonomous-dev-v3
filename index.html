@@ -70,6 +70,29 @@
           rgba(0, 0, 0, 0.32) 100%
         );
     }
+    .controls {
+      display: flex;
+    }
+    .toggle {
+      font-family: inherit;
+      font-size: 11px;
+      letter-spacing: 2px;
+      color: #9adfff;
+      background: rgba(0, 246, 255, 0.06);
+      border: 1px solid #12324a;
+      border-radius: 3px;
+      padding: 5px 12px;
+      cursor: pointer;
+    }
+    .toggle:hover {
+      color: #00f6ff;
+      border-color: #00f6ff;
+      box-shadow: 0 0 12px rgba(0, 246, 255, 0.35);
+    }
+    .toggle[aria-pressed="false"] {
+      color: #5a7f96;
+      background: transparent;
+    }
     .hint {
       margin: 0;
       font-size: 12px;
@@ -84,7 +107,10 @@
     <canvas id="game" width="800" height="600"></canvas>
     <div class="crt" aria-hidden="true"></div>
   </div>
-  <p class="hint">Move: mouse, touch, or arrow keys. Launch: click, tap, or space.</p>
+  <div class="controls">
+    <button id="sound-toggle" class="toggle" type="button" aria-pressed="true">SOUND ON</button>
+  </div>
+  <p class="hint">Move: mouse, touch, or arrow keys. Launch: click, tap, or space. Mute: M.</p>
   <script src="js/logic.js"></script>
   <script src="js/game.js"></script>
 </body>
