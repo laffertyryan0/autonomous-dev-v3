@@ -264,6 +264,31 @@ test('losing the ball costs a life, then eventually the game', () => {
   assert.ok(events.some((event) => event.type === 'game-over'));
 });
 
+test('life-lost and game-over events report where the ball fell', () => {
+  const state = logic.createInitialState();
+
+  function dropAt(x) {
+    logic.launchBall(state, () => 0.5);
+    state.ball.x = x;
+    state.ball.y = logic.CANVAS_HEIGHT + 10;
+    state.ball.vy = 100;
+    return logic.step(state, 1 / 60);
+  }
+
+  let events = dropAt(321);
+  let event = events.find((e) => e.type === 'life-lost');
+  assert.ok(event);
+  assert.strictEqual(event.x, 321);
+  assert.strictEqual(event.lives, logic.START_LIVES - 1);
+
+  dropAt(150);
+  events = dropAt(456);
+  event = events.find((e) => e.type === 'game-over');
+  assert.ok(event);
+  assert.strictEqual(event.x, 456);
+  assert.strictEqual(event.score, state.score);
+});
+
 test('stepping after game over changes nothing', () => {
   const state = logic.createInitialState();
   state.phase = 'game-over';

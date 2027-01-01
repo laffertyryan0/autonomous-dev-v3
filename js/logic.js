@@ -290,15 +290,16 @@
   }
 
   function loseLife(state) {
+    const lostX = state.ball.x; // where the ball fell, for presentation effects
     state.lives -= 1;
     state.combo = 0;
     if (state.lives <= 0) {
       state.lives = 0;
       state.phase = 'game-over';
-      state.events.push({ type: 'game-over', score: state.score });
+      state.events.push({ type: 'game-over', score: state.score, x: lostX });
     } else {
       resetBallOnPaddle(state);
-      state.events.push({ type: 'life-lost', lives: state.lives });
+      state.events.push({ type: 'life-lost', lives: state.lives, x: lostX });
     }
   }
 
