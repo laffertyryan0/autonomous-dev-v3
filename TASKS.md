@@ -18,7 +18,7 @@ and continuously improving an interesting HTML game.
 - [x] Add scoring and progression (points per brick, combo multiplier, levels, `localStorage` high score)
 - [x] Add automated game tests (`node tests/run-tests.js`; no framework needed)
 - [x] Improve the visual design (drifting starfield, event-driven screen shake, ball trail, pulsing paddle/hint/title glows; all in `js/game.js` and `index.html`)
-- [ ] Further visual polish (brick spawn/destroy animations, CRT scanlines, particle variety)
+- [x] Further visual polish (brick spawn/destroy animations, CRT scanlines, particle variety; mostly `js/game.js` and `index.html`, plus an `x` coordinate on `life-lost`/`game-over` events in `js/logic.js` so effects know where the ball fell)
 - [ ] Add sound effects
 - [ ] Add power-ups and multi-ball modes
 - [ ] Run the logic tests in CI on every push
@@ -30,3 +30,5 @@ and continuously improving an interesting HTML game.
   rendering, input, effects, and the high score live in `js/game.js`.
 - Visual effects are presentation-only and are driven from the logic
   event queue, so they never require changes to the tested rules.
+- The CRT scanline/vignette overlay is plain CSS in `index.html` with
+  `pointer-events: none`, so input still reaches the canvas underneath.

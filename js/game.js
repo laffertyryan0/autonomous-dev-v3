@@ -5,9 +5,10 @@
  * the game rules. This file drives the logic, draws the result, and handles
  * input plus the persisted high score.
  *
- * All visual effects (starfield, screen shake, ball trail, glow pulses) are
- * presentation-only and are driven from the event queue that js/logic.js
- * produces, so the game rules stay pure and headless-testable.
+ * All visual effects (starfield, screen shake, ball trail, glow pulses, brick
+ * spawn/destroy animations, particles) are presentation-only and are driven
+ * from the event queue that js/logic.js produces, so the game rules stay pure
+ * and headless-testable. The CRT scanline overlay is plain CSS in index.html.
  */
 (function () {
   'use strict';
@@ -34,6 +35,10 @@
   const SHAKE_MARGIN = 24; // px of overscan so shakes never bare the edges
   const TRAIL_LENGTH = 12; // ball trail samples kept at once
 
+  const BRICK_SPAWN_MS = 280; // brick pop-in animation duration
+  const BRICK_DEATH_MS = 200; // destroyed-brick fade-out duration
+  const BRICK_FLASH_MS = 90; // white flash on a damaged tough brick
+
   let state = logic.createInitialState();
   let highScore = loadHighScore();
   let newHighScore = false;
@@ -45,8 +50,23 @@
   const stars = [];
   const trail = [];
   const shake = { intensity: 0, duration: 0, elapsed: 0 };
+  const brickFx = new Map(); // brick -> { bornAt, delay, flashUntil }
+  const dyingBricks = []; // snapshots of destroyed bricks, animating out
 
   initStars();
+
+  // --- Small helpers -----------------------------------------------------------
+
+  function clamp01(value) {
+    return Math.min(1, Math.max(0, value));
+  }
+
+  // Ease-out with a slight overshoot; used for the brick pop-in.
+  function easeOutBack(t) {
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+  }
 
   // --- High score -----------------------------------------------------------
 
@@ -136,6 +156,8 @@
     state = logic.createInitialState();
     particles.length = 0;
     trail.length = 0;
+    brickFx.clear();
+    dyingBricks.length = 0;
     message = null;
     newHighScore = false;
   }
@@ -145,26 +167,78 @@
   }
 
   function handleEvents(events) {
+    const now = window.performance.now();
     for (let i = 0; i < events.length; i++) {
       const event = events[i];
       switch (event.type) {
-        case 'brick-destroyed':
+        case 'brick-damaged': {
+          const fx = brickFx.get(event.brick);
+          if (fx) {
+            fx.flashUntil = now + BRICK_FLASH_MS;
+          }
           spawnParticles(
             event.brick.x + event.brick.width / 2,
             event.brick.y + event.brick.height / 2,
             brickColor(event.brick.maxHits),
-            14
+            6,
+            { kinds: ['spark'], speedMin: 60, speedMax: 200, gravity: 40, lifeMin: 0.15, lifeMax: 0.4 }
+          );
+          break;
+        }
+        case 'brick-destroyed': {
+          const brick = event.brick;
+          const color = brickColor(brick.maxHits);
+          brickFx.delete(brick);
+          dyingBricks.push({
+            x: brick.x,
+            y: brick.y,
+            width: brick.width,
+            height: brick.height,
+            color: color,
+            startedAt: now,
+          });
+          spawnParticles(
+            brick.x + brick.width / 2,
+            brick.y + brick.height / 2,
+            color,
+            10,
+            { kinds: ['square', 'circle'] }
+          );
+          spawnParticles(
+            brick.x + brick.width / 2,
+            brick.y + brick.height / 2,
+            color,
+            8,
+            { kinds: ['spark'], speedMin: 120, speedMax: 320, gravity: 40, lifeMin: 0.2, lifeMax: 0.5 }
           );
           triggerShake(2.5, 0.15);
           break;
+        }
         case 'level-complete':
+          brickFx.clear(); // the new grid pops in fresh
+          celebrate();
           showMessage('LEVEL ' + event.nextLevel, 1500);
           triggerShake(5, 0.3);
           break;
         case 'life-lost':
+          // Sparks erupt where the ball fell off the bottom.
+          spawnParticles(
+            event.x,
+            logic.CANVAS_HEIGHT - 6,
+            '#ff2fd6',
+            12,
+            { kinds: ['spark', 'circle'], angle: -Math.PI / 2, spread: Math.PI, speedMin: 80, speedMax: 260, gravity: 300, lifeMin: 0.3, lifeMax: 0.6 }
+          );
           triggerShake(9, 0.35);
           break;
         case 'game-over':
+          spawnParticles(
+            event.x,
+            logic.CANVAS_HEIGHT - 6,
+            '#ff2fd6',
+            18,
+            { kinds: ['spark', 'circle'], angle: -Math.PI / 2, spread: Math.PI * 1.2, speedMin: 60, speedMax: 300, gravity: 260, lifeMin: 0.4, lifeMax: 0.9 }
+          );
           triggerShake(12, 0.5);
           if (state.score > highScore) {
             highScore = state.score;
@@ -172,9 +246,41 @@
             saveHighScore(highScore);
           }
           break;
+        case 'paddle-hit':
+          spawnParticles(
+            state.ball.x,
+            state.ball.y,
+            '#00f6ff',
+            6,
+            { kinds: ['spark'], angle: -Math.PI / 2, spread: Math.PI * 0.8, speedMin: 60, speedMax: 180, gravity: 60, lifeMin: 0.15, lifeMax: 0.35 }
+          );
+          break;
         default:
           break;
       }
+    }
+  }
+
+  // Fireworks-like bursts to celebrate a cleared level.
+  function celebrate() {
+    const colors = ['#00f6ff', '#ff2fd6', '#ffe600', '#9affff'];
+    for (let i = 0; i < 3; i++) {
+      spawnParticles(
+        logic.CANVAS_WIDTH * (0.25 + 0.25 * i),
+        logic.CANVAS_HEIGHT * 0.55,
+        colors[i % colors.length],
+        14,
+        {
+          kinds: ['square', 'circle', 'spark'],
+          angle: -Math.PI / 2,
+          spread: Math.PI * 0.9,
+          speedMin: 120,
+          speedMax: 340,
+          gravity: 170,
+          lifeMin: 0.6,
+          lifeMax: 1.2,
+        }
+      );
     }
   }
 
@@ -282,19 +388,38 @@
 
   // --- Particles ---------------------------------------------------------------------
 
-  function spawnParticles(x, y, color, count) {
+  /*
+   * Particles come in three kinds:
+   *   'square' - chunky debris that falls with gravity
+   *   'circle' - round glowing motes
+   *   'spark'  - streaks drawn along their direction of travel
+   * The options object tunes the spawn; every field is optional.
+   */
+  function spawnParticles(x, y, color, count, options) {
+    const opts = options || {};
+    const kinds = opts.kinds || ['square'];
+    const baseAngle = opts.angle !== undefined ? opts.angle : 0;
+    const spread = opts.spread !== undefined ? opts.spread : Math.PI * 2;
+    const speedMin = opts.speedMin !== undefined ? opts.speedMin : 40;
+    const speedMax = opts.speedMax !== undefined ? opts.speedMax : 220;
+    const gravity = opts.gravity !== undefined ? opts.gravity : 240;
+    const lifeMin = opts.lifeMin !== undefined ? opts.lifeMin : 0.5;
+    const lifeMax = opts.lifeMax !== undefined ? opts.lifeMax : 1.0;
     for (let i = 0; i < count; i++) {
-      const angle = Math.random() * Math.PI * 2;
-      const speed = 40 + Math.random() * 180;
+      const angle = baseAngle - spread / 2 + Math.random() * spread;
+      const speed = speedMin + Math.random() * (speedMax - speedMin);
+      const kind = kinds[Math.floor(Math.random() * kinds.length)];
       particles.push({
         x: x,
         y: y,
         vx: Math.cos(angle) * speed,
         vy: Math.sin(angle) * speed,
         age: 0,
-        life: 0.5 + Math.random() * 0.5,
-        size: 2 + Math.random() * 3,
+        life: lifeMin + Math.random() * (lifeMax - lifeMin),
+        size: kind === 'spark' ? 1 + Math.random() * 1.5 : 2 + Math.random() * 3,
         color: color,
+        kind: kind,
+        gravity: gravity,
       });
     }
   }
@@ -309,7 +434,7 @@
       }
       particle.x += particle.vx * dt;
       particle.y += particle.vy * dt;
-      particle.vy += 240 * dt; // gravity
+      particle.vy += particle.gravity * dt;
     }
   }
 
@@ -352,7 +477,8 @@
     ctx.setTransform(1, 0, 0, 1, offset.x, offset.y);
     drawBackground();
     drawStars(now);
-    drawBricks();
+    drawBricks(now);
+    drawDyingBricks(now);
     drawTrail();
     drawParticles();
     drawPaddle(now);
@@ -385,17 +511,71 @@
     );
   }
 
-  function drawBricks() {
+  // Staggered pop-in delay for a freshly generated brick grid.
+  function brickSpawnDelay(index) {
+    const row = Math.floor(index / logic.BRICK_COLS);
+    const col = index % logic.BRICK_COLS;
+    return col * 24 + row * 65; // sweeps across each row, row by row
+  }
+
+  function drawBricks(now) {
     ctx.save();
     ctx.shadowBlur = 12;
     for (let i = 0; i < state.bricks.length; i++) {
       const brick = state.bricks[i];
+      let fx = brickFx.get(brick);
+      if (!fx) {
+        fx = { bornAt: now, delay: brickSpawnDelay(i), flashUntil: 0 };
+        brickFx.set(brick, fx);
+      }
       const color = brickColor(brick.hits);
+      const progress = clamp01((now - fx.bornAt - fx.delay) / BRICK_SPAWN_MS);
+      ctx.save();
+      if (progress < 1) {
+        // Pop in with a slight overshoot, centered on the brick.
+        const scale = easeOutBack(progress);
+        const cx = brick.x + brick.width / 2;
+        const cy = brick.y + brick.height / 2;
+        ctx.translate(cx, cy);
+        ctx.scale(scale, scale);
+        ctx.translate(-cx, -cy);
+        ctx.globalAlpha = Math.min(1, progress * 2);
+      }
       ctx.shadowColor = color;
       ctx.fillStyle = color;
       ctx.fillRect(brick.x, brick.y, brick.width, brick.height);
+      if (now < fx.flashUntil) {
+        // Tough bricks flash white when damaged but not destroyed.
+        ctx.globalAlpha = (0.9 * (fx.flashUntil - now)) / BRICK_FLASH_MS;
+        ctx.shadowColor = '#ffffff';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(brick.x, brick.y, brick.width, brick.height);
+      }
+      ctx.restore();
     }
     ctx.restore();
+  }
+
+  // Destroyed bricks swell and fade out while their debris flies.
+  function drawDyingBricks(now) {
+    for (let i = dyingBricks.length - 1; i >= 0; i--) {
+      const dying = dyingBricks[i];
+      const progress = (now - dying.startedAt) / BRICK_DEATH_MS;
+      if (progress >= 1) {
+        dyingBricks.splice(i, 1);
+        continue;
+      }
+      const scale = 1 + 0.35 * progress;
+      ctx.save();
+      ctx.globalAlpha = 1 - progress;
+      ctx.shadowColor = dying.color;
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = dying.color;
+      ctx.translate(dying.x + dying.width / 2, dying.y + dying.height / 2);
+      ctx.scale(scale, scale);
+      ctx.fillRect(-dying.width / 2, -dying.height / 2, dying.width, dying.height);
+      ctx.restore();
+    }
   }
 
   function drawParticles() {
@@ -403,15 +583,35 @@
     ctx.shadowBlur = 8;
     for (let i = 0; i < particles.length; i++) {
       const particle = particles[i];
-      ctx.globalAlpha = 1 - particle.age / particle.life;
+      ctx.globalAlpha = Math.max(0, 1 - particle.age / particle.life);
       ctx.shadowColor = particle.color;
-      ctx.fillStyle = particle.color;
-      ctx.fillRect(
-        particle.x - particle.size / 2,
-        particle.y - particle.size / 2,
-        particle.size,
-        particle.size
-      );
+      if (particle.kind === 'spark') {
+        // Streak along the direction of travel.
+        const speed = Math.hypot(particle.vx, particle.vy) || 1;
+        const length = Math.min(22, 6 + speed * 0.05);
+        ctx.strokeStyle = particle.color;
+        ctx.lineWidth = particle.size;
+        ctx.beginPath();
+        ctx.moveTo(particle.x, particle.y);
+        ctx.lineTo(
+          particle.x - (particle.vx / speed) * length,
+          particle.y - (particle.vy / speed) * length
+        );
+        ctx.stroke();
+      } else if (particle.kind === 'circle') {
+        ctx.fillStyle = particle.color;
+        ctx.beginPath();
+        ctx.arc(particle.x, particle.y, particle.size / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = particle.color;
+        ctx.fillRect(
+          particle.x - particle.size / 2,
+          particle.y - particle.size / 2,
+          particle.size,
+          particle.size
+        );
+      }
     }
     ctx.restore();
   }
